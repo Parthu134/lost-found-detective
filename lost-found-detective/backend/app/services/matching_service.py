@@ -1,27 +1,31 @@
 from time import perf_counter
-from typing import Any
+from typing import Any, Optional
 
 from app.ai.clue_verifier import ClueVerifier
 from app.ai.match_scorer import MatchScorer
-from app.core.exceptions import ForbiddenError, NotFoundError, ValidationError
+from app.core.exceptions import ForbiddenError, NotFoundError, UnauthorizedError, ValidationError
 from app.models.item import ItemEntity
 from app.repositories.item_repository import ItemRepository
+from app.repositories.workflow_repository import WorkflowRepository
+from app.utils.helpers import classify_confidence_tier
 
 
 class MatchingService:
     """Orchestrates candidate retrieval, multimodal similarity scoring, and role-scoped results."""
 
-    STUDENT_MIN_SCORE = 22.0
+    STUDENT_MIN_SCORE = 30.0
 
     def __init__(
         self,
         item_repo: ItemRepository,
         match_scorer: MatchScorer,
         clue_verifier: ClueVerifier,
+        workflow_repo: Optional[WorkflowRepository] = None,
     ) -> None:
         self.item_repo = item_repo
         self.match_scorer = match_scorer
         self.clue_verifier = clue_verifier
+        self.workflow_repo = workflow_repo
 
     def _evaluate_candidates(
         self, lost_item_id: str
@@ -32,20 +36,48 @@ class MatchingService:
         if lost_row.get("item_type") != "lost":
             raise ValidationError("Matches can only be searched from a lost item report.")
 
-        found_rows = self.item_repo.list_active_found_items(limit=100)
+        # Fetches eligible found reports across ALL campus users (never filtered by actor user_id)
+        found_rows = [
+            f
+            for f in self.item_repo.list_active_found_items(limit=100)
+            if str(f.get("id")) != str(lost_item_id)
+            and f.get("item_type") == "found"
+            and f.get("status") != "recovered"
+        ]
+
+        review_map = {}
+        if self.workflow_repo:
+            review_map = {
+                (str(r.get("lost_item_id")), str(r.get("found_item_id"))): r
+                for r in self.workflow_repo.list_match_reviews()
+            }
 
         t_start = perf_counter()
         results: list[dict[str, Any]] = []
         for found in found_rows:
+            existing_rev = review_map.get((str(lost_item_id), str(found.get("id"))))
+            if existing_rev and existing_rev.get("review_status") == "rejected":
+                continue
             scored = self.match_scorer.score_candidate(lost_row, found)
+            score_val = float(scored["score"])
+            confidence_level = classify_confidence_tier(score_val)
             candidate_public = ItemEntity.from_record(found).to_public_dict()
             results.append(
                 {
                     "item": candidate_public,
                     "score": scored["score"],
                     "confidence_band": scored["confidence_band"],
+                    "confidence_level": confidence_level,
                     "reasons": scored["reasons"],
+                    "has_item_signal": any(
+                        (r["key"] == "text" and r["score"] >= 20)
+                        or (r["key"] == "category" and r["score"] > 0)
+                        or (r["key"] == "color" and r["score"] >= 65)
+                        for r in scored["reasons"]
+                    ),
                     "explanation": scored["explanation"],
+                    "human_explanation": scored.get("human_explanation")
+                    or " ".join(scored.get("why_it_matches") or []),
                     "why_it_matches": scored["why_it_matches"],
                     "card_summary": scored["card_summary"],
                     "shared_keywords": scored["shared_keywords"],
@@ -104,6 +136,9 @@ class MatchingService:
     def find_matches_for_student(
         self, lost_item_id: str, *, actor: dict[str, Any] | None = None
     ) -> dict[str, Any]:
+        if actor is not None and not actor.get("authenticated", True):
+            raise UnauthorizedError("Authentication is required to check for matches.")
+
         lost_row, _found_rows, top_matches, _trace = self._evaluate_candidates(lost_item_id)
         lost_entity = ItemEntity.from_record(lost_row)
         if actor and (lost_entity.user_id or lost_entity.reporter_student_key):
@@ -113,12 +148,26 @@ class MatchingService:
 
         student_candidates = []
         for match in top_matches:
-            if match["score"] < self.STUDENT_MIN_SCORE:
+            if match["score"] < self.STUDENT_MIN_SCORE or not match.get("has_item_signal", True):
                 continue
+            found_id = str(match["item"]["id"])
+            if self.workflow_repo and not self.workflow_repo.get_match_review(lost_item_id, found_id):
+                # Record potential match idempotently without duplicating existing investigations
+                self.workflow_repo.upsert_match_review(
+                    lost_item_id,
+                    found_id,
+                    {
+                        "similarity_score": match["score"],
+                        "review_status": "pending",
+                        "verification_status": "not_started",
+                    },
+                )
             student_candidates.append(
                 {
                     "item": match["item"],
                     "status_label": "Possible Match",
+                    "confidence_level": match["confidence_level"],
+                    "human_explanation": match["human_explanation"],
                     "card_summary": match["card_summary"],
                     "why_it_matches": match["why_it_matches"],
                     "disclaimer": match["disclaimer"],

@@ -1,13 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
   Clock3,
+  FolderSearch,
   HelpCircle,
+  Loader2,
   Mail,
   MapPin,
   MessageSquare,
   PackageCheck,
+  RotateCw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -26,8 +29,13 @@ const VERIFY_LABELS = {
 
 export function StudentMatches() {
   const {
+    myItems,
     studentMatches,
+    loadingData,
+    error,
     busy,
+    openReportPage,
+    refreshActiveWorkspace,
     verifyStudentClaim,
     confirmStudentRecovery,
     setPage,
@@ -35,6 +43,16 @@ export function StudentMatches() {
 
   const [answers, setAnswers] = useState({});
   const [verifyResults, setVerifyResults] = useState({});
+
+  useEffect(() => {
+    refreshActiveWorkspace();
+    // Refresh student lost reports & approved matches whenever opening this page
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const activeLostReports = myItems.filter(
+    (item) => item.item_type === "lost" && item.status !== "recovered"
+  );
 
   async function handleVerify(e, match) {
     e.preventDefault();
@@ -61,7 +79,34 @@ export function StudentMatches() {
         </div>
       </div>
 
-      {studentMatches.length === 0 ? (
+      {loadingData && studentMatches.length === 0 && activeLostReports.length === 0 ? (
+        <div className="empty">
+          <Loader2 size={30} className="spin" />
+          <b>Checking your lost reports and potential matches...</b>
+          <span>Fetching your reports securely from the campus database.</span>
+        </div>
+      ) : error && studentMatches.length === 0 && activeLostReports.length === 0 ? (
+        <div className="empty">
+          <AlertCircle size={30} />
+          <b>Unable to load potential matches</b>
+          <span>{error}</span>
+          <button type="button" className="secondary" onClick={refreshActiveWorkspace}>
+            <RotateCw size={14} /> Try Again
+          </button>
+        </div>
+      ) : studentMatches.length === 0 && activeLostReports.length === 0 ? (
+        <div className="empty">
+          <FolderSearch size={30} />
+          <b>No Lost Reports Found</b>
+          <span>
+            You haven&apos;t reported any lost items yet. Once you submit a lost-item report, our
+            campus recovery system can search for potential matches.
+          </span>
+          <button className="primary" onClick={() => openReportPage("lost")}>
+            Report Lost Item
+          </button>
+        </div>
+      ) : studentMatches.length === 0 ? (
         <div className="empty">
           <Sparkles size={30} />
           <b>No approved potential matches yet</b>

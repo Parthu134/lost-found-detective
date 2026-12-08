@@ -29,10 +29,12 @@ _WORD_RE = re.compile(r"[a-z0-9]+")
 
 
 def sanitize_filename(filename: str) -> str:
+    """Return a filesystem- and URL-safe filename derived from user input."""
     return _SAFE_FILENAME_RE.sub("_", filename or "item.jpg")
 
 
 def validate_iso_datetime(value: str) -> str:
+    """Validate and return an ISO-8601 timestamp string or raise ValidationError."""
     cleaned = (value or "").strip()
     try:
         datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
@@ -42,6 +44,7 @@ def validate_iso_datetime(value: str) -> str:
 
 
 def nearest_color_name(rgb: list[int] | tuple[int, int, int] | None) -> str:
+    """Map an RGB triplet to the closest named palette color."""
     if not rgb or len(rgb) < 3:
         return "Unknown"
     r, g, b = int(rgb[0]), int(rgb[1]), int(rgb[2])
@@ -56,4 +59,14 @@ def nearest_color_name(rgb: list[int] | tuple[int, int, int] | None) -> str:
 
 
 def tokenize_alnum(text: str) -> list[str]:
+    """Extract lowercase alphanumeric word tokens from text."""
     return _WORD_RE.findall((text or "").lower())
+
+
+def classify_confidence_tier(score: float) -> str:
+    """Convert a numeric match score (0-100) into Strong, Moderate, or Low confidence."""
+    if score >= 70.0:
+        return "Strong"
+    if score >= 45.0:
+        return "Moderate"
+    return "Low"

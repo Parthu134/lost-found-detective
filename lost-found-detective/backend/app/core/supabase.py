@@ -78,3 +78,18 @@ class SupabaseClient:
             headers=self.build_headers(extra_headers),
             timeout=timeout,
         )
+
+    def delete(
+        self,
+        path: str,
+        *,
+        params: Optional[dict[str, Any]] = None,
+        extra_headers: Optional[dict[str, str]] = None,
+        timeout: int = 25,
+    ) -> requests.Response:
+        return requests.delete(
+            f"{self.base_url}{path}",
+            params=params,
+            headers=self.build_headers(extra_headers),
+            timeout=timeout,
+        )

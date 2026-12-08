@@ -123,6 +123,7 @@ class CommunicationService:
         duplicate_sent = any(
             n.get("recipient_id") == recipient_id
             and n.get("channel") == channel
+            and n.get("notification_type", "match_coordination") == "match_coordination"
             and n.get("delivery_status") in ("sent", "delivered")
             for n in existing_logs
         )
@@ -438,3 +439,177 @@ class CommunicationService:
 
     def list_history(self, match_id: Optional[str] = None) -> list[dict[str, Any]]:
         return self.workflow_repo.list_notifications(match_id=match_id)
+
+    def _automated_send_to_item_reporter(
+        self,
+        *,
+        item: dict[str, Any],
+        role_label: str,
+        match_id: str,
+        lost_item_id: str,
+        found_item_id: str,
+        subject: str,
+        email_body: str,
+        whatsapp_body: str,
+        notification_type: str,
+        template_prefix: str,
+        existing_logs: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        consent = True if item.get("contact_consent") is None else bool(item.get("contact_consent"))
+        if not consent:
+            return []
+
+        email = (item.get("reporter_email") or "").strip()
+        phone = (item.get("reporter_phone") or "").strip()
+        preferred = (item.get("preferred_channel") or "email").strip().lower()
+        recipient_id = str(
+            item.get("reporter_student_key")
+            or item.get("reporter_id")
+            or f"{role_label}:{item.get('id')}"
+        )
+
+        channels: list[str] = []
+        if preferred == "both":
+            if email:
+                channels.append("email")
+            if phone:
+                channels.append("whatsapp")
+        elif preferred == "whatsapp":
+            if phone:
+                channels.append("whatsapp")
+            elif email:
+                channels.append("email")
+        else:
+            if email:
+                channels.append("email")
+            elif phone:
+                channels.append("whatsapp")
+
+        dispatched: list[dict[str, Any]] = []
+        for ch in channels:
+            already_done = any(
+                n.get("recipient_id") == recipient_id
+                and n.get("channel") == ch
+                and n.get("notification_type") == notification_type
+                and n.get("delivery_status") in ("sent", "delivered")
+                for n in existing_logs
+            )
+            if already_done:
+                continue
+
+            if ch == "email":
+                if not self.settings.email_configured:
+                    status, msg_id, err = "failed", None, "Email provider not configured."
+                else:
+                    status, msg_id, err = self._dispatch_email(email, subject, email_body)
+            else:
+                if not self.settings.whatsapp_configured:
+                    status, msg_id, err = "failed", None, "WhatsApp provider not configured."
+                else:
+                    wa_tpl = (
+                        self.settings.whatsapp_template_lost
+                        if role_label == "lost_reporter"
+                        else self.settings.whatsapp_template_found
+                    )
+                    status, msg_id, err = self._dispatch_whatsapp(phone, whatsapp_body, wa_tpl)
+
+            log_entry = self.workflow_repo.create_notification(
+                {
+                    "match_id": match_id,
+                    "lost_item_id": lost_item_id,
+                    "found_item_id": found_item_id,
+                    "recipient_id": recipient_id,
+                    "recipient_role": role_label,
+                    "channel": ch,
+                    "notification_type": notification_type,
+                    "template_id": f"{template_prefix}_{ch}_v1",
+                    "delivery_status": status,
+                    "provider_message_id": msg_id,
+                    "error_detail": err,
+                    "initiated_by": "automated-system",
+                }
+            )
+            dispatched.append(log_entry)
+        return dispatched
+
+    def notify_potential_match_automated(self, lost_item_id: str, found_item_id: str) -> list[dict[str, Any]]:
+        """Send non-duplicate potential match alerts respecting contact consent and verification policy."""
+        lost, found, match_id = self._pair_context(lost_item_id, found_item_id)
+        existing_logs = self.workflow_repo.list_notifications(match_id=match_id)
+        templates = _build_templates(lost, found)
+        results: list[dict[str, Any]] = []
+        for role_label, item in (("lost_reporter", lost), ("found_reporter", found)):
+            tpl = templates[role_label]
+            results.extend(
+                self._automated_send_to_item_reporter(
+                    item=item,
+                    role_label=role_label,
+                    match_id=match_id,
+                    lost_item_id=lost_item_id,
+                    found_item_id=found_item_id,
+                    subject=tpl["subject"],
+                    email_body=tpl["email_body"],
+                    whatsapp_body=tpl["whatsapp_body"],
+                    notification_type="automated_potential_match",
+                    template_prefix=f"auto_{role_label}",
+                    existing_logs=existing_logs,
+                )
+            )
+        return results
+
+    def notify_ownership_confirmed(self, lost_item_id: str, found_item_id: str) -> list[dict[str, Any]]:
+        """Notify consented parties once authorized campus staff confirm ownership for handover."""
+        lost, found, match_id = self._pair_context(lost_item_id, found_item_id)
+        existing_logs = self.workflow_repo.list_notifications(match_id=match_id)
+        lost_title = lost.get("title", "Lost Item")
+        found_title = found.get("title", "Found Item")
+        lost_name = lost.get("reporter_name") or "Student"
+        found_name = found.get("reporter_name") or "Finder"
+        results: list[dict[str, Any]] = []
+        results.extend(
+            self._automated_send_to_item_reporter(
+                item=lost,
+                role_label="lost_reporter",
+                match_id=match_id,
+                lost_item_id=lost_item_id,
+                found_item_id=found_item_id,
+                subject="Ownership Verified — Ready for Campus Handover | Findly",
+                email_body=(
+                    f"Hello {lost_name},\n\n"
+                    f"Campus staff have confirmed ownership verification for your lost '{lost_title}'.\n"
+                    "Please coordinate collection at the Campus Lost & Found Desk with valid ID.\n\n"
+                    "Regards,\nFindly Campus Lost & Found Team"
+                ),
+                whatsapp_body=(
+                    f"Findly: Ownership verified for '{lost_title}'. Please visit the Campus Lost & Found "
+                    "Desk with your ID to collect your item."
+                ),
+                notification_type="ownership_confirmed",
+                template_prefix="ownership_confirmed_lost",
+                existing_logs=existing_logs,
+            )
+        )
+        results.extend(
+            self._automated_send_to_item_reporter(
+                item=found,
+                role_label="found_reporter",
+                match_id=match_id,
+                lost_item_id=lost_item_id,
+                found_item_id=found_item_id,
+                subject="Verified Owner Confirmed for Handover | Findly",
+                email_body=(
+                    f"Hello {found_name},\n\n"
+                    f"Campus staff have confirmed the verified owner for found item '{found_title}'. "
+                    "Our desk is coordinating physical handover.\n\n"
+                    "Regards,\nFindly Campus Lost & Found Team"
+                ),
+                whatsapp_body=(
+                    f"Findly: Verified owner confirmed for found item '{found_title}'. Campus staff "
+                    "are coordinating physical handover."
+                ),
+                notification_type="ownership_confirmed",
+                template_prefix="ownership_confirmed_found",
+                existing_logs=existing_logs,
+            )
+        )
+        return results

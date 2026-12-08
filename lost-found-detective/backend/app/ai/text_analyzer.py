@@ -7,8 +7,37 @@ from sklearn.metrics.pairwise import cosine_similarity
 from app.utils.helpers import tokenize_alnum
 
 
+_SYNONYM_GROUPS = (
+    {"charger", "adapter", "cable", "cord", "power", "brick"},
+    {"earbuds", "earphones", "airpods", "headphones", "headset", "pods"},
+    {"phone", "mobile", "smartphone", "iphone", "android", "handset"},
+    {"bottle", "flask", "tumbler", "thermos", "sipper"},
+    {"bag", "backpack", "knapsack", "rucksack", "satchel", "tote"},
+    {"wallet", "purse", "cardholder", "pouch"},
+    {"glasses", "spectacles", "eyeglasses", "sunglasses", "specs"},
+    {"laptop", "notebook", "macbook", "chromebook"},
+    {"keys", "keychain", "keyring", "fob"},
+    {"card", "id", "badge", "pass"},
+)
+
+_CANONICAL_SYNONYM: dict[str, str] = {}
+for _grp in _SYNONYM_GROUPS:
+    _canon = sorted(_grp)[0]
+    for _term in _grp:
+        _CANONICAL_SYNONYM[_term] = _canon
+
+
 def _clean_tokens(text: str) -> list[str]:
     return [t for t in tokenize_alnum(text) if len(t) > 1 and t not in ENGLISH_STOP_WORDS]
+
+
+def _expand_synonyms(tokens: list[str]) -> str:
+    expanded = list(tokens)
+    for tok in tokens:
+        canon = _CANONICAL_SYNONYM.get(tok)
+        if canon and canon != tok:
+            expanded.append(canon)
+    return " ".join(expanded)
 
 
 class TextAnalyzer:
@@ -30,12 +59,19 @@ class TextAnalyzer:
                 self.mode = "tfidf-hybrid"
 
     def compare(self, lost: dict[str, Any], found: dict[str, Any]) -> dict[str, Any]:
-        text_a = f'{lost.get("title", "")} {lost.get("category", "")} {lost.get("description", "")}'.strip()
-        text_b = f'{found.get("title", "")} {found.get("category", "")} {found.get("description", "")}'.strip()
+        raw_a = f'{lost.get("title", "")} {lost.get("category", "")} {lost.get("description", "")}'.strip()
+        raw_b = f'{found.get("title", "")} {found.get("category", "")} {found.get("description", "")}'.strip()
 
-        tokens_a = set(_clean_tokens(text_a))
-        tokens_b = set(_clean_tokens(text_b))
-        shared_keywords = sorted(tokens_a & tokens_b)
+        raw_tokens_a = _clean_tokens(raw_a)
+        raw_tokens_b = _clean_tokens(raw_b)
+        tokens_a = {_CANONICAL_SYNONYM.get(t, t) for t in raw_tokens_a}
+        tokens_b = {_CANONICAL_SYNONYM.get(t, t) for t in raw_tokens_b}
+        shared_keywords = sorted(set(raw_tokens_a) & set(raw_tokens_b))
+        if not shared_keywords:
+            shared_keywords = sorted(tokens_a & tokens_b)
+
+        text_a = f"{raw_a} {_expand_synonyms(raw_tokens_a)}".strip()
+        text_b = f"{raw_b} {_expand_synonyms(raw_tokens_b)}".strip()
 
         if self._st_model is not None:
             embeddings = self._st_model.encode([text_a, text_b], normalize_embeddings=True)

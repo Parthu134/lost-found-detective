@@ -34,4 +34,8 @@ class RecoverResponse(BaseModel):
     requires_supervised_handover: bool
     handover_guidance: str
     recovered_at: str
+    cleaned_up: bool = False
+    removed_item_ids: list[str] = []
+    recovery_record: Optional[dict] = None
+    message: Optional[str] = None
     agent_trace: Optional[list[AgentTraceItem]] = None

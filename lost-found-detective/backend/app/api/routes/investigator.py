@@ -1,14 +1,22 @@
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
+import requests
 
 from app.api.dependencies import (
     get_communication_service,
+    get_investigation_automation_service,
     get_investigator_service,
+    get_item_repository,
     get_matching_service,
     get_recovery_service,
     require_investigator,
 )
+from app.core.exceptions import AppError, NotFoundError
+
+logger = logging.getLogger(__name__)
+from app.repositories.item_repository import ItemRepository
 from app.schemas.investigator_schema import (
     HandoverConfirmRequest,
     InvestigatorMatchReviewItem,
@@ -17,11 +25,13 @@ from app.schemas.investigator_schema import (
     NotificationSendRequest,
     OverviewResponse,
     UpdateItemStatusRequest,
+    VerificationDecisionRequest,
 )
 from app.schemas.item_schema import InvestigatorItemResponse
 from app.schemas.match_schema import InvestigationResponse
 from app.schemas.verification_schema import RecoverResponse
 from app.services.communication_service import CommunicationService
+from app.services.investigation_automation_service import InvestigationAutomationService
 from app.services.investigator_service import InvestigatorService
 from app.services.matching_service import MatchingService
 from app.services.recovery_service import RecoveryService
@@ -189,3 +199,48 @@ def recovery_and_audit(
     service: InvestigatorService = Depends(get_investigator_service),
 ):
     return service.get_recovery_and_audit()
+
+
+@router.get("/investigations")
+def list_automated_investigations(
+    lost_item_id: Optional[str] = Query(default=None),
+    _claims: dict = Depends(require_investigator),
+    service: InvestigatorService = Depends(get_investigator_service),
+):
+    return service.get_automated_investigations(lost_item_id=lost_item_id)
+
+
+@router.post("/investigations/{item_id}/run")
+def run_automated_investigation(
+    item_id: str,
+    _claims: dict = Depends(require_investigator),
+    item_repo: ItemRepository = Depends(get_item_repository),
+    automation: InvestigationAutomationService = Depends(get_investigation_automation_service),
+):
+    item = item_repo.get_by_id(item_id)
+    if not item:
+        raise NotFoundError("Item report not found.")
+    return automation.investigate_item(item)
+
+
+@router.post("/verification/decision")
+def decide_verification(
+    payload: VerificationDecisionRequest,
+    claims: dict = Depends(require_investigator),
+    service: InvestigatorService = Depends(get_investigator_service),
+    comm: CommunicationService = Depends(get_communication_service),
+):
+    review = service.decide_ownership_verification(
+        lost_item_id=payload.lost_item_id,
+        found_item_id=payload.found_item_id,
+        decision=payload.decision,
+        notes=payload.notes,
+        actor_id=claims.get("sub", "campus-investigator"),
+        actor_role=claims.get("role", "investigator"),
+    )
+    if payload.decision == "verified":
+        try:
+            comm.notify_ownership_confirmed(payload.lost_item_id, payload.found_item_id)
+        except (AppError, requests.RequestException) as exc:
+            logger.warning("Ownership confirmation notification failed: %s", exc)
+    return review

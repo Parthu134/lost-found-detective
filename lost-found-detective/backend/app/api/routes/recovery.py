@@ -2,7 +2,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Body, Depends
 
-from app.api.dependencies import get_current_actor, get_recovery_service
+from app.api.dependencies import get_recovery_service, require_authenticated_actor
 from app.schemas.verification_schema import RecoverRequest, RecoverResponse
 from app.services.recovery_service import RecoveryService
 
@@ -17,7 +17,7 @@ router = APIRouter(tags=["recovery"])
 def recover_item(
     item_id: str,
     payload: Optional[RecoverRequest] = Body(default=None),
-    actor: dict = Depends(get_current_actor),
+    actor: dict = Depends(require_authenticated_actor),
     service: RecoveryService = Depends(get_recovery_service),
 ):
     return service.confirm_recovery(
@@ -26,4 +26,6 @@ def recover_item(
         handover_notes=payload.notes if payload else None,
         role=actor["role"],
         actor_id=actor.get("sub", "user"),
+        actor=actor,
+        require_verified_review=True,
     )

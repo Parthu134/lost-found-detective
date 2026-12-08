@@ -61,3 +61,19 @@ class StorageRepository:
             )
 
         return f"{self.client.base_url}/storage/v1/object/public/{bucket}/{safe_name}"
+
+    def delete_image_by_url(self, image_url: str) -> bool:
+        bucket = self.client.bucket
+        marker = f"/storage/v1/object/public/{bucket}/"
+        if not image_url or marker not in image_url:
+            return False
+        object_name = image_url.split(marker, 1)[1].split("?", 1)[0].lstrip("/")
+        if not object_name:
+            return False
+        try:
+            r = self.client.delete(f"/storage/v1/object/{bucket}/{object_name}", timeout=20)
+            if r.ok or r.status_code == 404 or "not found" in r.text.lower():
+                return True
+            return False
+        except requests.RequestException:
+            return False

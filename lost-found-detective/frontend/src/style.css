@@ -3228,3 +3228,130 @@ footer {
   outline: 2px solid #84cc16;
   border-color: #84cc16;
 }
+
+
+/* Automated Investigation Results Cards */
+.auto-inv-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.auto-inv-card {
+  padding: 20px;
+}
+
+.auto-inv-lost-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  border-bottom: 1px solid #e2e8f0;
+  margin-bottom: 14px;
+}
+
+.auto-inv-lost-summary {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  flex: 1;
+  min-width: 260px;
+}
+
+.auto-inv-thumb {
+  width: 78px;
+  height: 78px;
+  object-fit: cover;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  flex-shrink: 0;
+}
+
+.confidence-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.confidence-badge.strong {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.confidence-badge.moderate {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.confidence-badge.low {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.auto-cand-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.auto-cand-item {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 14px;
+  background: #ffffff;
+}
+
+.auto-cand-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.auto-cand-body {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+
+.auto-cand-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #f1f5f9;
+  align-items: center;
+}
+
+.status-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  color: #334155;
+}
+
+.status-tag-pill.ok {
+  background: #ecfccb;
+  border-color: #bef264;
+  color: #365314;
+}
+
+.status-tag-pill.warn {
+  background: #fef8e6;
+  border-color: #fde68a;
+  color: #92400e;
+}

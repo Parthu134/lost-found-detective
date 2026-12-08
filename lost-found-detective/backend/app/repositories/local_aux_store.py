@@ -54,6 +54,12 @@ class LocalAuxStore:
                   created_at text not null,
                   data_json text not null
                 );
+                create table if not exists recovery_records (
+                  id text primary key,
+                  recovery_ref text unique not null,
+                  recovered_at text not null,
+                  data_json text not null
+                );
                 """
             )
 
@@ -193,5 +199,62 @@ class LocalAuxStore:
         with _LOCK, closing(self._conn()) as conn:
             rows = conn.execute(
                 "select data_json from audit_logs order by created_at desc limit ?", (limit,)
+            ).fetchall()
+            return [json.loads(r["data_json"]) for r in rows]
+
+    def delete_item_meta(self, item_ids: list[str]) -> None:
+        if not item_ids:
+            return
+        with _LOCK, closing(self._conn()) as conn, conn:
+            placeholders = ",".join("?" for _ in item_ids)
+            conn.execute(f"delete from item_meta where item_id in ({placeholders})", tuple(item_ids))
+
+    def delete_reviews_for_items(self, item_ids: list[str]) -> None:
+        if not item_ids:
+            return
+        id_set = {str(x) for x in item_ids}
+        with _LOCK, closing(self._conn()) as conn, conn:
+            rows = conn.execute("select id, data_json from match_reviews").fetchall()
+            to_del = [
+                r["id"]
+                for r in rows
+                if str(json.loads(r["data_json"]).get("lost_item_id")) in id_set
+                or str(json.loads(r["data_json"]).get("found_item_id")) in id_set
+            ]
+            if to_del:
+                placeholders = ",".join("?" for _ in to_del)
+                conn.execute(f"delete from match_reviews where id in ({placeholders})", tuple(to_del))
+
+    def delete_notifications_for_items(self, item_ids: list[str]) -> None:
+        if not item_ids:
+            return
+        id_set = {str(x) for x in item_ids}
+        with _LOCK, closing(self._conn()) as conn, conn:
+            rows = conn.execute("select id, data_json from notifications").fetchall()
+            to_del = [
+                r["id"]
+                for r in rows
+                if str(json.loads(r["data_json"]).get("lost_item_id")) in id_set
+                or str(json.loads(r["data_json"]).get("found_item_id")) in id_set
+            ]
+            if to_del:
+                placeholders = ",".join("?" for _ in to_del)
+                conn.execute(f"delete from notifications where id in ({placeholders})", tuple(to_del))
+
+    def insert_recovery_record(self, payload: dict[str, Any]) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        ref = payload.get("recovery_ref") or f"REC-{rid[:8].upper()}"
+        data = {"id": rid, "recovery_ref": ref, **payload}
+        with _LOCK, closing(self._conn()) as conn, conn:
+            conn.execute(
+                "insert or replace into recovery_records (id, recovery_ref, recovered_at, data_json) values (?, ?, ?, ?)",
+                (rid, ref, data.get("recovered_at", ""), json.dumps(data)),
+            )
+        return data
+
+    def list_recovery_records(self, limit: int = 50) -> list[dict[str, Any]]:
+        with _LOCK, closing(self._conn()) as conn:
+            rows = conn.execute(
+                "select data_json from recovery_records order by recovered_at desc limit ?", (limit,)
             ).fetchall()
             return [json.loads(r["data_json"]) for r in rows]

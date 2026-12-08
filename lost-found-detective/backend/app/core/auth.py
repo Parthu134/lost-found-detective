@@ -26,7 +26,7 @@ def verify_password_pbkdf2(password: str, stored_hash: str) -> bool:
         iterations = int(iter_s)
         dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("ascii"), iterations)
         return hmac.compare_digest(dk.hex(), expected_hex)
-    except Exception:
+    except (ValueError, TypeError):
         return False
 
 

@@ -75,14 +75,6 @@ export function confirmInvestigatorHandover(foundItemId, payload, token = "") {
   });
 }
 
-export function fetchAuditLogs(token = "") {
-  return apiRequest("/investigator/audits", { headers: authHeaders(token) });
-}
-
-export function fetchAgentMonitor(token = "") {
-  return apiRequest("/investigator/agents", { headers: authHeaders(token) });
-}
-
 export function fetchRecoveryAndAudit(token = "") {
   return apiRequest("/investigator/recovery", { headers: authHeaders(token) });
 }
@@ -101,4 +93,24 @@ export function assignAdminUserRole(userId, role, token = "") {
 
 export function fetchAdminSettings(token = "") {
   return apiRequest("/admin/settings", { headers: authHeaders(token) });
+}
+
+export function fetchInvestigatorInvestigations(lostItemId = "", token = "") {
+  const query = lostItemId ? `?lost_item_id=${encodeURIComponent(lostItemId)}` : "";
+  return apiRequest(`/investigator/investigations${query}`, { headers: authHeaders(token) });
+}
+
+export function runAutomatedInvestigation(itemId, token = "") {
+  return apiRequest(`/investigator/investigations/${encodeURIComponent(itemId)}/run`, {
+    method: "POST",
+    headers: authHeaders(token),
+  });
+}
+
+export function submitVerificationDecision(payload, token = "") {
+  return apiRequest("/investigator/verification/decision", {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 
-from app.api.dependencies import get_current_actor, get_matching_service
+from app.api.dependencies import get_matching_service, require_authenticated_actor
 from app.schemas.match_schema import InvestigationResponse, StudentInvestigationResponse
 from app.services.matching_service import MatchingService
 
@@ -13,7 +13,7 @@ router = APIRouter(prefix="/matches", tags=["matches"])
 )
 def find_matches(
     lost_item_id: str,
-    actor: dict = Depends(get_current_actor),
+    actor: dict = Depends(require_authenticated_actor),
     service: MatchingService = Depends(get_matching_service),
 ):
     if actor.get("role") in ("investigator", "admin"):

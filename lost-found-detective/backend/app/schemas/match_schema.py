@@ -22,6 +22,8 @@ class MatchReasonSchema(BaseModel):
 class StudentMatchCandidateSchema(BaseModel):
     item: ItemResponse
     status_label: str
+    confidence_level: str
+    human_explanation: str
     card_summary: str
     why_it_matches: list[str]
     disclaimer: str

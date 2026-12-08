@@ -1,11 +1,14 @@
+import logging
 from typing import Any, Optional
 
 import requests
 
-from app.core.exceptions import AppError, DatabaseError
+from app.core.exceptions import AppError, DatabaseError, ValidationError
 from app.core.supabase import SupabaseClient
 
 from .local_aux_store import LocalAuxStore
+
+logger = logging.getLogger(__name__)
 
 _EXTENDED_ITEM_KEYS = {
     "user_id",
@@ -92,7 +95,15 @@ class ItemRepository:
         return self._merge_list_meta(self._get(params))
 
     def get_by_id(self, item_id: str) -> Optional[dict[str, Any]]:
-        rows = self._get({"id": f"eq.{item_id}", "select": "*", "limit": "1"})
+        clean_id = (item_id or "").strip()
+        if not clean_id:
+            raise ValidationError("Lost item ID is required.")
+        try:
+            rows = self._get({"id": f"eq.{clean_id}", "select": "*", "limit": "1"})
+        except AppError as exc:
+            if exc.status_code == 400 and "22P02" in str(exc.message):
+                raise ValidationError("Invalid item report ID format.") from exc
+            raise
         return self._merge_meta(rows[0]) if rows else None
 
     def list_active_found_items(self, limit: int = 100) -> list[dict[str, Any]]:
@@ -101,6 +112,7 @@ class ItemRepository:
                 "item_type": "eq.found",
                 "status": "neq.recovered",
                 "select": "*",
+                "order": "created_at.desc",
                 "limit": str(limit),
             }
         )
@@ -184,12 +196,47 @@ class ItemRepository:
             raise AppError(f"Database update failed: {r.text}", status_code=r.status_code)
         return self._merge_list_meta(r.json())
 
+    def delete_items(self, item_ids: list[str]) -> list[str]:
+        clean_ids = [str(i).strip() for i in item_ids if i]
+        if not clean_ids:
+            return []
+        joined = ",".join(clean_ids)
+        try:
+            r = self.client.delete(
+                "/rest/v1/items",
+                params={"id": f"in.({joined})"},
+                extra_headers={"Prefer": "return=representation"},
+                timeout=20,
+            )
+        except requests.RequestException as exc:
+            logger.exception("Supabase item delete failed: %s", exc)
+            raise DatabaseError("Unable to remove recovered items from the database.") from exc
+
+        if not r.ok:
+            logger.error("Supabase item delete error (%s): %s", r.status_code, r.text[:300])
+            raise DatabaseError("Database error while cleaning up recovered reports.")
+
+        self.aux_store.delete_item_meta(clean_ids)
+        deleted_rows = r.json() if r.content else []
+        return [str(row["id"]) for row in deleted_rows if row.get("id")] or clean_ids
+
+    def is_image_referenced(self, image_url: str, *, exclude_ids: set[str] | None = None) -> bool:
+        if not image_url:
+            return False
+        rows = self._get({"image_url": f"eq.{image_url}", "select": "id", "limit": "5"})
+        excluded = exclude_ids or set()
+        return any(str(r.get("id")) not in excluded for r in rows)
+
     def _get(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         try:
             r = self.client.get("/rest/v1/items", params=params, timeout=25)
         except requests.RequestException as exc:
-            raise DatabaseError(f"Could not reach Supabase database: {exc}") from exc
+            logger.exception("Supabase read request failed: %s", exc)
+            raise DatabaseError("Unable to reach the campus database right now.") from exc
 
         if not r.ok:
-            raise AppError(f"Database read failed: {r.text}", status_code=r.status_code)
+            logger.error("Supabase read failed (%s): %s", r.status_code, r.text[:300])
+            if r.status_code == 400 and "22P02" in r.text:
+                raise AppError(f"Database read failed (22P02): {r.text}", status_code=400)
+            raise DatabaseError("Database query failed while loading campus items.")
         return r.json()

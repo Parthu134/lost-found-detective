@@ -1,11 +1,13 @@
 import { apiRequest } from "./api";
 
-export function fetchMatchesForLostItem(lostItemId) {
-  return apiRequest(`/matches/${encodeURIComponent(lostItemId)}`);
+export function fetchMatchesForLostItem(lostItemId, token = "") {
+  return apiRequest(`/matches/${encodeURIComponent(lostItemId)}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
 }
 
-export function fetchInvestigatorMatches(lostItemId, token) {
+export function fetchInvestigatorMatches(lostItemId, token = "") {
   return apiRequest(`/investigator/matches/${encodeURIComponent(lostItemId)}`, {
-    headers: { Authorization: `Bearer ${token}` },
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
 }

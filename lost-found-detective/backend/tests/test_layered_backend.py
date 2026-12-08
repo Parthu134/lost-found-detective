@@ -40,6 +40,8 @@ def _make_image_bytes(color=(242, 242, 245)) -> bytes:
 class InMemoryItemRepository:
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
+        self._seq = 0
+        self.fail_next_delete = False
 
     def ping(self):
         return True, None
@@ -73,7 +75,8 @@ class InMemoryItemRepository:
 
     def create(self, payload: dict[str, Any]) -> dict[str, Any]:
         row = dict(payload)
-        row["id"] = f"item-{len(self.rows) + 1}"
+        self._seq += 1
+        row["id"] = f"item-{self._seq}"
         row["created_at"] = "2026-12-08T11:00:00+00:00"
         self.rows.append(row)
         return dict(row)
@@ -85,6 +88,19 @@ class InMemoryItemRepository:
                 r.update(payload)
                 updated.append(dict(r))
         return updated
+
+    def delete_items(self, item_ids: list[str]) -> list[str]:
+        if self.fail_next_delete:
+            self.fail_next_delete = False
+            from app.core.exceptions import DatabaseError
+            raise DatabaseError("Simulated DB cleanup failure")
+        id_set = {str(x) for x in item_ids}
+        self.rows = [r for r in self.rows if str(r.get("id")) not in id_set]
+        return list(id_set)
+
+    def is_image_referenced(self, image_url: str, *, exclude_ids: set[str] | None = None) -> bool:
+        excl = exclude_ids or set()
+        return any(r.get("image_url") == image_url and str(r.get("id")) not in excl for r in self.rows)
 
 
 class InMemoryProfileRepository:
@@ -138,6 +154,7 @@ class InMemoryWorkflowRepository:
         self.reviews: dict[tuple[str, str], dict[str, Any]] = {}
         self.notifications: list[dict[str, Any]] = []
         self.audits: list[dict[str, Any]] = []
+        self.recovery_records: list[dict[str, Any]] = []
 
     def upsert_match_review(self, lost_id: str, found_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         key = (lost_id, found_id)
@@ -177,10 +194,44 @@ class InMemoryWorkflowRepository:
     def list_audits(self, limit: int = 30) -> list[dict[str, Any]]:
         return self.audits[:limit]
 
+    def delete_reviews_for_items(self, item_ids: list[str]) -> None:
+        id_set = {str(x) for x in item_ids}
+        self.reviews = {
+            k: v
+            for k, v in self.reviews.items()
+            if str(k[0]) not in id_set and str(k[1]) not in id_set
+        }
+
+    def delete_notifications_for_items(self, item_ids: list[str]) -> None:
+        id_set = {str(x) for x in item_ids}
+        self.notifications = [
+            n
+            for n in self.notifications
+            if str(n.get("lost_item_id")) not in id_set
+            and str(n.get("found_item_id")) not in id_set
+        ]
+
+    def create_recovery_record(self, payload: dict[str, Any]) -> dict[str, Any]:
+        rec = {"id": f"rec-{len(self.recovery_records)+1}", **payload}
+        self.recovery_records.insert(0, rec)
+        return dict(rec)
+
+    def list_recovery_records(self, limit: int = 50) -> list[dict[str, Any]]:
+        return self.recovery_records[:limit]
+
 
 class FakeStorageRepository:
+    def __init__(self) -> None:
+        self._seq = 0
+        self.deleted_urls: list[str] = []
+
     def upload_image(self, file_bytes: bytes, filename: str, content_type: str) -> str:
-        return f"https://example.supabase.co/storage/v1/object/public/items/{filename}"
+        self._seq += 1
+        return f"https://example.supabase.co/storage/v1/object/public/items/{self._seq}_{filename}"
+
+    def delete_image_by_url(self, image_url: str) -> bool:
+        self.deleted_urls.append(image_url)
+        return True
 
 
 def test_tampered_user_metadata_role_is_ignored():
@@ -281,6 +332,10 @@ async def _run_full_workflow():
         )
         hdr_b = {"Authorization": f"Bearer {r_sb.json()['access_token']}"}
 
+        # Scenario A: New student with 0 lost reports & 0 approved matches
+        assert (await client.get("/items/my?item_type=lost", headers=hdr_a)).json() == []
+        assert (await client.get("/student/matches", headers=hdr_a)).json() == []
+
         # 2. Student A reports lost charger; Student B reports found charger
         r_lost = await client.post(
             "/items",
@@ -323,7 +378,9 @@ async def _run_full_workflow():
         assert r_found.status_code == 200
         found_id = r_found.json()["id"]
 
-        # 3. Before approval, Student A sees 0 approved potential matches and cannot view B's item or investigator APIs
+        # 3. Scenario B: Student A has an active lost report but 0 approved matches; Student B sees only B's own items (never A's lost report)
+        assert len((await client.get("/items/my?item_type=lost", headers=hdr_a)).json()) == 1
+        assert (await client.get("/items/my?item_type=lost", headers=hdr_b)).json() == []
         assert (await client.get("/student/matches", headers=hdr_a)).json() == []
         assert (await client.get(f"/items/{found_id}", headers=hdr_a)).status_code == 403
         assert (await client.get("/investigator/overview", headers=hdr_a)).status_code == 403
@@ -375,15 +432,40 @@ async def _run_full_workflow():
         )
         assert r_ver.status_code == 200 and r_ver.json()["verified"] is True
 
-        # 8. Investigator coordinates handover & recovery
+        # 8. Investigator coordinates handover & recovery -> atomic cleanup & minimal recovery record
         r_hand = await client.post(
             f"/investigator/handover/{found_id}",
             headers=hdr_inv,
             json={"lost_item_id": lost_id, "handover_notes": "ID verified"},
         )
         assert r_hand.status_code == 200
-        assert r_hand.json()["item"]["status"] == "recovered"
-        assert r_hand.json()["lost_item"]["status"] == "recovered"
+        hand_json = r_hand.json()
+        assert hand_json["item"]["status"] == "recovered"
+        assert hand_json["lost_item"]["status"] == "recovered"
+        assert hand_json["cleaned_up"] is True
+        assert set(hand_json["removed_item_ids"]) == {found_id, lost_id}
+        assert hand_json["recovery_record"]["recovery_status"] == "RETURNED_TO_OWNER"
+        assert hand_json["recovery_record"]["handover_confirmed"] is True
+
+        # Active reports, match reviews, notifications & unreferenced images removed; duplicate rejected
+        assert fake_items.get_by_id(found_id) is None
+        assert fake_items.get_by_id(lost_id) is None
+        assert len(fake_storage.deleted_urls) >= 2
+        assert (await client.get("/items/my", headers=hdr_a)).json() == []
+        assert (await client.get("/student/matches", headers=hdr_a)).json() == []
+        assert (
+            await client.post(
+                f"/investigator/handover/{found_id}",
+                headers=hdr_inv,
+                json={"lost_item_id": lost_id},
+            )
+        ).status_code == 404
+
+        rec_ledger = (await client.get("/investigator/recovery", headers=hdr_inv)).json()["recovered_items"]
+        assert len(rec_ledger) == 1
+        rec_raw = json.dumps(rec_ledger)
+        assert "RETURNED_TO_OWNER" in rec_raw
+        assert "Blue tape" not in rec_raw and "alice@campus.edu" not in rec_raw
 
         # 9. Dedicated /auth/admin/login with PBKDF2-hashed dev credentials + strict student/admin boundaries
         assert (
@@ -550,6 +632,154 @@ async def _run_full_workflow():
         all_inv_items2 = (await client.get("/investigator/items", headers=hdr_adm)).json()
         assert next(x for x in all_inv_items2 if x["id"] == lost2_id)["status"] != "recovered"
         assert next(x for x in all_inv_items2 if x["id"] == found2_id)["status"] != "recovered"
+
+        # 13. Automated investigations endpoint, idempotent rerun + staff ownership verification approval + overview stats
+        r_inv_list = await client.get(f"/investigator/investigations?lost_item_id={lost2_id}", headers=hdr_adm)
+        assert r_inv_list.status_code == 200
+        inv_items = r_inv_list.json()
+        assert len(inv_items) == 1
+        assert inv_items[0]["candidate_count"] >= 1
+        cand0 = inv_items[0]["candidates"][0]
+        assert cand0["confidence_level"] in ("Strong", "Moderate", "Low")
+        assert cand0["human_explanation"]
+        inv_raw = json.dumps(inv_items)
+        for tech_term in ("Vision Agent", "agent_trace", "RGB(", "visual_score"):
+            assert tech_term not in inv_raw
+
+        # Rerun automated investigation must not duplicate match_reviews
+        before_rev_count = len(fake_workflow.list_match_reviews())
+        r_rerun = await client.post(f"/investigator/investigations/{lost2_id}/run", headers=hdr_adm)
+        assert r_rerun.status_code == 200
+        assert len(fake_workflow.list_match_reviews()) == before_rev_count
+
+        # Student cannot call staff ownership verification decision endpoint
+        assert (
+            await client.post(
+                "/investigator/verification/decision",
+                headers=hdr_a,
+                json={"lost_item_id": lost2_id, "found_item_id": found2_id, "decision": "verified"},
+            )
+        ).status_code == 403
+
+        # Staff confirms ownership verification -> enables handover and updates overview metrics
+        r_vdec = await client.post(
+            "/investigator/verification/decision",
+            headers=hdr_adm,
+            json={"lost_item_id": lost2_id, "found_item_id": found2_id, "decision": "verified"},
+        )
+        assert r_vdec.status_code == 200
+        assert r_vdec.json()["verification_status"] == "verified"
+
+        r_ov3 = await client.get("/investigator/overview", headers=hdr_adm)
+        assert r_ov3.status_code == 200
+        ov3_stats = r_ov3.json()["stats"]
+        assert ov3_stats["awaiting_handovers"] >= 1
+        assert "awaiting_ownership_verification" in ov3_stats
+        assert ov3_stats["items_recovered"] >= 1
+
+        # 14. Student Check for Matches across different user accounts, synonyms, no matches, auth & privacy
+        img_dark = _make_image_bytes((15, 20, 25))
+        r_lost_syn = await client.post(
+            "/items",
+            headers=hdr_a,
+            data={
+                "item_type": "lost",
+                "title": "USB-C Power Adapter",
+                "category": "Electronics",
+                "description": "Missing white wall power brick lost near Hostel Lobby",
+                "location": "Hostel Lobby",
+                "reported_at": "2026-12-08T13:00:00Z",
+                "reporter_name": "Student A",
+                "reporter_email": "alice@campus.edu",
+            },
+            files={"image": ("adapter.png", img_bytes, "image/png")},
+        )
+        r_found_syn = await client.post(
+            "/items",
+            headers=hdr_b,
+            data={
+                "item_type": "found",
+                "title": "Mobile Phone Charger",
+                "category": "Electronics",
+                "description": "Found white charger near Hostel Reception Desk",
+                "location": "Hostel Lobby",
+                "reported_at": "2026-12-08T13:30:00Z",
+                "private_clue": "Faint green sticker inside prong",
+                "reporter_name": "Student B Secret",
+                "reporter_email": "secret-bob@campus.edu",
+                "reporter_phone": "+919999888877",
+            },
+            files={"image": ("charger_found.png", img_bytes, "image/png")},
+        )
+        lost_syn_id = r_lost_syn.json()["id"]
+        found_syn_id = r_found_syn.json()["id"]
+
+        # Unauthenticated / wrong-student requests rejected cleanly
+        assert (await client.get(f"/matches/{lost_syn_id}")).status_code == 401
+        assert (await client.get(f"/matches/{lost_syn_id}", headers=hdr_b)).status_code == 403
+
+        # Student A checks for matches -> finds Student B's found report without private clues/contact
+        rev_count_before = len(fake_workflow.list_match_reviews())
+        r_chk1 = await client.get(f"/matches/{lost_syn_id}", headers=hdr_a)
+        assert r_chk1.status_code == 200
+        chk1 = r_chk1.json()
+        assert chk1["status"] == "matches_found"
+        matched_ids = [m["item"]["id"] for m in chk1["matches"]]
+        assert found_syn_id in matched_ids
+        assert chk1["matches"][0]["confidence_level"] in ("Strong", "Moderate", "Low")
+        assert chk1["matches"][0]["human_explanation"]
+        chk_raw = json.dumps(chk1)
+        for priv in ("Faint green sticker", "secret-bob@campus.edu", "+919999888877", "Student B Secret"):
+            assert priv not in chk_raw
+
+        # Repeating Check for Matches does not duplicate match_reviews
+        assert (await client.get(f"/matches/{lost_syn_id}", headers=hdr_a)).status_code == 200
+        assert len(fake_workflow.list_match_reviews()) == rev_count_before
+
+        # Completely unrelated item with no matching found report -> clean empty state
+        r_lost_none = await client.post(
+            "/items",
+            headers=hdr_a,
+            data={
+                "item_type": "lost",
+                "title": "Antique Brass Sextant",
+                "category": "Other",
+                "description": "Heavy brass maritime instrument in wooden box",
+                "location": "Observatory Roof",
+                "reported_at": "2026-12-01T08:00:00Z",
+                "reporter_name": "Student A",
+                "reporter_email": "alice@campus.edu",
+            },
+            files={"image": ("watch.png", img_dark, "image/png")},
+        )
+        r_none = await client.get(f"/matches/{r_lost_none.json()['id']}", headers=hdr_a)
+        assert r_none.status_code == 200
+        assert r_none.json()["status"] == "no_matches"
+        assert r_none.json()["matches"] == []
+
+        # 15. Recovery cleanup failure rolls back status, preserves unrelated items, and allows retry
+        unrelated_id = r_lost_none.json()["id"]
+        fake_items.fail_next_delete = True
+        r_fail_hand = await client.post(
+            f"/investigator/handover/{found2_id}",
+            headers=hdr_adm,
+            json={"lost_item_id": lost2_id},
+        )
+        assert r_fail_hand.status_code == 502
+        # Active reports rolled back cleanly (still unrecovered and still present)
+        assert fake_items.get_by_id(found2_id)["status"] != "recovered"
+        assert fake_items.get_by_id(lost2_id)["status"] != "recovered"
+
+        # Retry succeeds and leaves unrelated item untouched
+        r_retry_hand = await client.post(
+            f"/investigator/handover/{found2_id}",
+            headers=hdr_adm,
+            json={"lost_item_id": lost2_id},
+        )
+        assert r_retry_hand.status_code == 200
+        assert fake_items.get_by_id(found2_id) is None
+        assert fake_items.get_by_id(lost2_id) is None
+        assert fake_items.get_by_id(unrelated_id) is not None
 
 
 def test_full_workflow():

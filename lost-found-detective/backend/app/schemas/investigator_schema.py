@@ -56,6 +56,13 @@ class NotificationSendRequest(BaseModel):
     custom_found_message: Optional[str] = Field(default=None, max_length=2000)
 
 
+class VerificationDecisionRequest(BaseModel):
+    lost_item_id: str = Field(..., min_length=1)
+    found_item_id: str = Field(..., min_length=1)
+    decision: str = Field(..., pattern="^(verified|failed|pending)$")
+    notes: Optional[str] = Field(default=None, max_length=500)
+
+
 class HandoverConfirmRequest(BaseModel):
     lost_item_id: str = Field(..., min_length=1)
     handover_notes: Optional[str] = Field(default=None, max_length=500)

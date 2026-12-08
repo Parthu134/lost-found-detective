@@ -16,13 +16,17 @@ export async function apiRequest(path, options = {}) {
     });
   } catch (err) {
     if (err.name === "AbortError") {
-      throw new Error(
+      const timeoutErr = new Error(
         `Request timed out after ${Math.round(timeoutMs / 1000)}s. Check that the backend server is running at ${API_BASE_URL}.`
       );
+      timeoutErr.code = "TIMEOUT";
+      throw timeoutErr;
     }
-    throw new Error(
+    const netErr = new Error(
       `Cannot reach backend server at ${API_BASE_URL}. Please ensure FastAPI is running.`
     );
+    netErr.code = "NETWORK";
+    throw netErr;
   } finally {
     clearTimeout(timerId);
   }

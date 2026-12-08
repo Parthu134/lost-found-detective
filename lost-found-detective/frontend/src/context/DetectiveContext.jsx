@@ -14,18 +14,21 @@ import {
   confirmInvestigatorHandover,
   fetchAdminSettings,
   fetchAdminUsers,
+  fetchInvestigatorInvestigations,
   fetchInvestigatorItems,
   fetchInvestigatorOverview,
   fetchInvestigatorReviews,
   fetchNotificationHistory,
   fetchRecoveryAndAudit,
   previewMatchNotifications,
+  runAutomatedInvestigation,
   sendMatchNotifications,
   submitMatchReviewDecision,
+  submitVerificationDecision,
   updateInvestigatorItemStatus,
 } from "../services/investigatorService";
 import { createItemReport, fetchHealth, fetchMyItems } from "../services/itemService";
-import { fetchInvestigatorMatches } from "../services/matchService";
+import { fetchMatchesForLostItem } from "../services/matchService";
 import { confirmItemRecovery } from "../services/recoveryService";
 import { verifyOwnershipClaim } from "../services/verificationService";
 import { createEmptyReportForm } from "../utils/formatters";
@@ -101,6 +104,12 @@ export function DetectiveProvider({ children }) {
   const [myItems, setMyItems] = useState([]);
   const [studentDashboard, setStudentDashboard] = useState(null);
   const [studentMatches, setStudentMatches] = useState([]);
+  const [lostMatchCheck, setLostMatchCheck] = useState({
+    lostItem: null,
+    loading: false,
+    error: "",
+    result: null,
+  });
 
   const [busy, setBusy] = useState(false);
   const [loadingData, setLoadingData] = useState(false);
@@ -117,9 +126,9 @@ export function DetectiveProvider({ children }) {
   const [investigatorOverview, setInvestigatorOverview] = useState(null);
   const [investigatorItems, setInvestigatorItems] = useState([]);
   const [investigatorReviews, setInvestigatorReviews] = useState([]);
+  const [investigatorInvestigations, setInvestigatorInvestigations] = useState([]);
   const [investigatorNotifications, setInvestigatorNotifications] = useState([]);
   const [investigatorRecovery, setInvestigatorRecovery] = useState(null);
-  const [investigatorData, setInvestigatorData] = useState(null);
   const [selectedLost, setSelectedLost] = useState(null);
   const [adminUsers, setAdminUsers] = useState([]);
   const [adminSettings, setAdminSettings] = useState(null);
@@ -301,6 +310,7 @@ export function DetectiveProvider({ children }) {
       const tasks = [
         { label: "Overview", run: () => fetchInvestigatorOverview(token), apply: (v) => setInvestigatorOverview(v) },
         { label: "Items", run: () => fetchInvestigatorItems({}, token), apply: (v) => setInvestigatorItems(v || []) },
+        { label: "Investigations", run: () => fetchInvestigatorInvestigations("", token), apply: (v) => setInvestigatorInvestigations(v || []) },
         { label: "Match Reviews", run: () => fetchInvestigatorReviews(token), apply: (v) => setInvestigatorReviews(v || []) },
         { label: "Notifications", run: () => fetchNotificationHistory(token), apply: (v) => setInvestigatorNotifications(v || []) },
         { label: "Recovery & Audit", run: () => fetchRecoveryAndAudit(token), apply: (v) => setInvestigatorRecovery(v || null) },
@@ -523,12 +533,13 @@ export function DetectiveProvider({ children }) {
     setMyItems([]);
     setStudentDashboard(null);
     setStudentMatches([]);
+    setLostMatchCheck({ lostItem: null, loading: false, error: "", result: null });
     setInvestigatorOverview(null);
     setInvestigatorItems([]);
     setInvestigatorReviews([]);
+    setInvestigatorInvestigations([]);
     setInvestigatorNotifications([]);
     setInvestigatorRecovery(null);
-    setInvestigatorData(null);
     setAdminUsers([]);
     setAdminSettings(null);
     setPageState("dashboard");
@@ -607,6 +618,27 @@ export function DetectiveProvider({ children }) {
     }
   }
 
+  async function checkLostItemMatches(lostItem) {
+    if (!lostItem?.id) return;
+    setLostMatchCheck({ lostItem, loading: true, error: "", result: null });
+    try {
+      const data = await fetchMatchesForLostItem(lostItem.id, sessionToken);
+      setLostMatchCheck({ lostItem, loading: false, error: "", result: data });
+    } catch (err) {
+      let friendly = "Unable to check for matches right now. Please try again.";
+      if (err?.code === "TIMEOUT") {
+        friendly = "Investigation timed out. Please retry.";
+      } else if (err?.code === "NETWORK" || err?.status === 502 || err?.status === 503) {
+        friendly = "Server temporarily unavailable. Please try again.";
+      } else if (err?.status >= 500) {
+        friendly = "We ran into a temporary database issue while searching for matches. Please try again.";
+      } else if (err?.message) {
+        friendly = err.message;
+      }
+      setLostMatchCheck({ lostItem, loading: false, error: friendly, result: null });
+    }
+  }
+
   async function verifyStudentClaim({ lostItemId, foundItemId, answer }) {
     setBusy(true);
     setError("");
@@ -628,75 +660,129 @@ export function DetectiveProvider({ children }) {
   async function confirmStudentRecovery({ foundItemId, lostItemId }) {
     setBusy(true);
     setError("");
+    setNotice("");
     try {
       const res = await confirmItemRecovery({ foundItemId, lostItemId }, sessionToken);
-      setNotice("Item marked as recovered.");
+      const removed = new Set(
+        (res?.removed_item_ids && res.removed_item_ids.length
+          ? res.removed_item_ids
+          : [foundItemId, lostItemId]
+        ).filter(Boolean)
+      );
+      setMyItems((prev) => prev.filter((item) => !removed.has(item.id)));
+      setStudentMatches((prev) =>
+        prev.filter(
+          (m) => !removed.has(m.found_item?.id) && !removed.has(m.lost_item?.id)
+        )
+      );
+      setLostMatchCheck((prev) =>
+        prev?.lostItem && removed.has(prev.lostItem.id)
+          ? { lostItem: null, loading: false, error: "", result: null }
+          : prev
+      );
+      setNotice(
+        res?.message ||
+          "Item successfully returned to its rightful owner. The recovered report has been removed from active listings."
+      );
       await loadStudentWorkspace(sessionToken);
       return res;
     } catch (err) {
-      setError(err.message || "Could not confirm recovery.");
+      setError(err.message || "Could not complete recovery cleanup. Please retry.");
       throw err;
     } finally {
       setBusy(false);
     }
   }
 
-  async function loadInvestigatorMatches(lostItem) {
-    if (!lostItem) return;
+  async function runStaffAction(actionFn, { fallbackError, rethrow = false } = {}) {
     setInvestigatorBusy(true);
     setError("");
-    setSelectedLost(lostItem);
     try {
-      const data = await fetchInvestigatorMatches(lostItem.id, sessionToken);
-      setInvestigatorData(data);
+      const result = await actionFn();
+      await loadInvestigatorWorkspace(sessionToken, authUser?.role);
+      return { ok: true, result };
     } catch (err) {
-      setError(err.message || "Failed to load investigation diagnostics.");
+      setError(err.message || fallbackError);
+      if (rethrow) throw err;
+      return { ok: false, result: null };
     } finally {
       setInvestigatorBusy(false);
     }
   }
 
+  async function triggerAutomatedInvestigation(itemId) {
+    if (!itemId) return false;
+    const { ok } = await runStaffAction(
+      async () => {
+        const res = await runAutomatedInvestigation(itemId, sessionToken);
+        const count = res?.matches_identified ?? 0;
+        setNotice(
+          count > 0
+            ? `Automated investigation complete: identified ${count} potential match${count === 1 ? "" : "es"}.`
+            : "Automated investigation complete: no potential matches found yet."
+        );
+        return res;
+      },
+      { fallbackError: "Could not run automated investigation." }
+    );
+    return ok;
+  }
+
+  async function decideOwnershipVerification(lostItemId, foundItemId, decision, notes = "") {
+    const { ok } = await runStaffAction(
+      async () => {
+        await submitVerificationDecision(
+          { lost_item_id: lostItemId, found_item_id: foundItemId, decision, notes },
+          sessionToken
+        );
+        if (decision === "verified") {
+          setNotice("Ownership confirmed. Parties have been notified and handover is now enabled.");
+        } else if (decision === "failed") {
+          setNotice("Ownership claim declined and marked verification failed.");
+        } else {
+          setNotice("Ownership verification reset to pending.");
+        }
+      },
+      { fallbackError: "Could not update ownership verification status." }
+    );
+    return ok;
+  }
+
   async function updateInvestigatorStatus(itemId, workflowStatus) {
-    setInvestigatorBusy(true);
-    setError("");
-    try {
-      await updateInvestigatorItemStatus(itemId, workflowStatus, sessionToken);
-      setNotice("Report status updated.");
-      await loadInvestigatorWorkspace(sessionToken, authUser?.role);
-    } catch (err) {
-      setError(err.message || "Failed to update status.");
-    } finally {
-      setInvestigatorBusy(false);
-    }
+    await runStaffAction(
+      async () => {
+        await updateInvestigatorItemStatus(itemId, workflowStatus, sessionToken);
+        setNotice("Report status updated.");
+      },
+      { fallbackError: "Failed to update status." }
+    );
   }
 
   async function decideMatchReview(lostItemId, foundItemId, decision, notes = "") {
     if (pendingReviewKey) return false;
     const actionKey = `${lostItemId}:${foundItemId}:${decision}`;
     setPendingReviewKey(actionKey);
-    setInvestigatorBusy(true);
-    setError("");
     try {
-      await submitMatchReviewDecision(
-        { lost_item_id: lostItemId, found_item_id: foundItemId, decision, notes },
-        sessionToken
+      const { ok } = await runStaffAction(
+        async () => {
+          await submitMatchReviewDecision(
+            { lost_item_id: lostItemId, found_item_id: foundItemId, decision, notes },
+            sessionToken
+          );
+          const norm = String(decision || "").toLowerCase();
+          if (norm === "approved") {
+            setNotice("Match approved and made available for ownership verification.");
+          } else if (norm === "rejected") {
+            setNotice("Match rejected and removed from the review queue. Original reports remain intact.");
+          } else {
+            setNotice("Match marked as NEEDS_REVIEW.");
+          }
+        },
+        { fallbackError: "Could not save review decision." }
       );
-      const norm = String(decision || "").toLowerCase();
-      if (norm === "approved") {
-        setNotice("Match approved and made available for ownership verification.");
-      } else if (norm === "rejected") {
-        setNotice("Match rejected and removed from the review queue. Original reports remain intact.");
-      } else {
-        setNotice("Match marked as NEEDS_REVIEW.");
-      }
-      await loadInvestigatorWorkspace(sessionToken, authUser?.role);
-      return true;
-    } catch (err) {
-      setError(err.message || "Could not save review decision.");
-      return false;
+      return ok;
     } finally {
       setPendingReviewKey("");
-      setInvestigatorBusy(false);
     }
   }
 
@@ -705,33 +791,49 @@ export function DetectiveProvider({ children }) {
   }
 
   async function dispatchNotifications(payload) {
-    setInvestigatorBusy(true);
-    setError("");
-    try {
-      const res = await sendMatchNotifications(payload, sessionToken);
-      await loadInvestigatorWorkspace(sessionToken, authUser?.role);
-      return res;
-    } catch (err) {
-      setError(err.message || "Notification dispatch failed.");
-      throw err;
-    } finally {
-      setInvestigatorBusy(false);
-    }
+    const { result } = await runStaffAction(
+      () => sendMatchNotifications(payload, sessionToken),
+      { fallbackError: "Notification dispatch failed.", rethrow: true }
+    );
+    return result;
   }
 
   async function coordinateHandover(foundItemId, lostItemId, handoverNotes = "") {
+    if (investigatorBusy) return;
     setInvestigatorBusy(true);
     setError("");
+    setNotice("");
     try {
-      await confirmInvestigatorHandover(
+      const res = await confirmInvestigatorHandover(
         foundItemId,
         { lost_item_id: lostItemId, handover_notes: handoverNotes },
         sessionToken
       );
-      setNotice("Supervised handover confirmed and both items marked recovered.");
+      const removed = new Set(
+        (res?.removed_item_ids && res.removed_item_ids.length
+          ? res.removed_item_ids
+          : [foundItemId, lostItemId]
+        ).filter(Boolean)
+      );
+      setInvestigatorItems((prev) => prev.filter((item) => !removed.has(item.id)));
+      setInvestigatorReviews((prev) =>
+        prev.filter(
+          (r) => !removed.has(r.found_item?.id) && !removed.has(r.lost_item?.id)
+        )
+      );
+      setInvestigatorInvestigations((prev) =>
+        prev.filter((inv) => !removed.has(inv.lost_item?.id))
+      );
+      if (selectedLost && removed.has(selectedLost.id)) {
+        setSelectedLost(null);
+      }
+      setNotice(
+        res?.message ||
+          "Item successfully returned to its rightful owner. The recovered report has been removed from active listings."
+      );
       await loadInvestigatorWorkspace(sessionToken, authUser?.role);
     } catch (err) {
-      setError(err.message || "Could not confirm handover.");
+      setError(err.message || "Could not confirm handover and clean up records. Please retry.");
     } finally {
       setInvestigatorBusy(false);
     }
@@ -787,6 +889,8 @@ export function DetectiveProvider({ children }) {
     myItems,
     studentDashboard,
     studentMatches,
+    lostMatchCheck,
+    setLostMatchCheck,
     busy,
     loadingData,
     apiHealth,
@@ -804,10 +908,11 @@ export function DetectiveProvider({ children }) {
     investigatorOverview,
     investigatorItems,
     investigatorReviews,
+    investigatorInvestigations,
     investigatorNotifications,
     investigatorRecovery,
-    investigatorData,
     selectedLost,
+    setSelectedLost,
     adminUsers,
     adminSettings,
     investigatorBusy,
@@ -819,9 +924,11 @@ export function DetectiveProvider({ children }) {
     openReportPage,
     handleFileChange,
     submitReport,
+    checkLostItemMatches,
     verifyStudentClaim,
     confirmStudentRecovery,
-    loadInvestigatorMatches,
+    triggerAutomatedInvestigation,
+    decideOwnershipVerification,
     updateInvestigatorStatus,
     decideMatchReview,
     previewNotifications,

@@ -24,6 +24,7 @@ from app.repositories.workflow_repository import WorkflowRepository
 from app.services.auth_service import AuthService
 from app.services.communication_service import CommunicationService
 from app.services.health_service import HealthService
+from app.services.investigation_automation_service import InvestigationAutomationService
 from app.services.investigator_service import InvestigatorService
 from app.services.item_service import ItemService
 from app.services.matching_service import MatchingService
@@ -165,11 +166,36 @@ def get_health_service(
     return HealthService(settings=settings, item_repo=item_repo)
 
 
+def get_investigation_automation_service(
+    settings: Settings = Depends(get_settings),
+    item_repo: ItemRepository = Depends(get_item_repository),
+    workflow_repo: WorkflowRepository = Depends(get_workflow_repository),
+) -> InvestigationAutomationService:
+    scorer = MatchScorer(
+        similarity_engine=_cached_similarity_engine(),
+        text_analyzer=_cached_text_analyzer(settings.enable_sentence_transformers),
+    )
+    comm = CommunicationService(
+        settings=settings,
+        item_repo=item_repo,
+        workflow_repo=workflow_repo,
+    )
+    return InvestigationAutomationService(
+        item_repo=item_repo,
+        workflow_repo=workflow_repo,
+        match_scorer=scorer,
+        communication_service=comm,
+    )
+
+
 def get_item_service(
     settings: Settings = Depends(get_settings),
     item_repo: ItemRepository = Depends(get_item_repository),
     storage_repo: StorageRepository = Depends(get_storage_repository),
     profile_repo: ProfileRepository = Depends(get_profile_repository),
+    automation_service: InvestigationAutomationService = Depends(
+        get_investigation_automation_service
+    ),
 ) -> ItemService:
     return ItemService(
         item_repo=item_repo,
@@ -177,12 +203,14 @@ def get_item_service(
         image_analyzer=_cached_image_analyzer(),
         settings=settings,
         profile_repo=profile_repo,
+        automation_service=automation_service,
     )
 
 
 def get_matching_service(
     settings: Settings = Depends(get_settings),
     item_repo: ItemRepository = Depends(get_item_repository),
+    workflow_repo: WorkflowRepository = Depends(get_workflow_repository),
 ) -> MatchingService:
     scorer = MatchScorer(
         similarity_engine=_cached_similarity_engine(),
@@ -192,6 +220,7 @@ def get_matching_service(
         item_repo=item_repo,
         match_scorer=scorer,
         clue_verifier=_cached_clue_verifier(),
+        workflow_repo=workflow_repo,
     )
 
 
@@ -226,8 +255,13 @@ def get_verification_service(
 def get_recovery_service(
     item_repo: ItemRepository = Depends(get_item_repository),
     workflow_repo: WorkflowRepository = Depends(get_workflow_repository),
+    storage_repo: StorageRepository = Depends(get_storage_repository),
 ) -> RecoveryService:
-    return RecoveryService(item_repo=item_repo, workflow_repo=workflow_repo)
+    return RecoveryService(
+        item_repo=item_repo,
+        workflow_repo=workflow_repo,
+        storage_repo=storage_repo,
+    )
 
 
 def get_investigator_service(

@@ -1,9 +1,12 @@
 from datetime import datetime
+import logging
 from typing import Any
 
 from rapidfuzz.fuzz import token_set_ratio
 
 from app.utils.helpers import nearest_color_name
+
+logger = logging.getLogger(__name__)
 
 RELATED_CATEGORIES = {
     frozenset({"Wallet", "ID Card"}),
@@ -99,8 +102,8 @@ class SimilarityEngine:
                 else:
                     time_score = max(0.0, 50.0 * (1.0 - (hours_apart - 72.0) / 168.0))
                 time_detail = f"Reported {hours_apart}h apart."
-        except Exception:
-            pass
+        except (KeyError, TypeError, ValueError) as exc:
+            logger.debug("Could not parse item timestamps for context scoring: %s", exc)
 
         cat_a = (lost.get("category") or "").strip()
         cat_b = (found.get("category") or "").strip()
