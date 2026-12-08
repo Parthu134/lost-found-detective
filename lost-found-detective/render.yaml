@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: lost-found-detective-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_BUCKET
+        value: items
+      - key: FRONTEND_ORIGIN
+        sync: false
+      - key: ENABLE_SENTENCE_TRANSFORMERS
+        value: "false"
+      - key: INVESTIGATOR_ACCESS_CODE
+        sync: false
+      - key: AUTH_TOKEN_SECRET
+        generateValue: true
